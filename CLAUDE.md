@@ -4,6 +4,9 @@ Prototype for visualizing and exploring spatial chromatin models via the "HyperW
 technique: linear selection widgets spawn zoomed 3D sub-views (child HyperWindows) laid
 out on screen by a Matter.js physics simulation. See README.md for the project pitch.
 
+See `CONTEXT.md` for project terminology/glossary, and `docs/adr/` for recorded
+architecture decisions (e.g. why rendering is being decoupled from Threlte).
+
 ## Known issues
 
 ### Position/size feedback loop is architecturally broken
