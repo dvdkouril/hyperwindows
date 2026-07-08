@@ -1,9 +1,11 @@
 <script lang="ts">
     import { arc, pie } from "d3-shape";
     import { createEventDispatcher } from "svelte";
-    import { isHoveredBin, nextDistinctColor } from "../../util";
+    import { nextDistinctColor } from "../../util";
+    import { isHoveredBin } from "../../hyperwindows-core/selection-state";
+    import type { HyperWindowsEngine } from "../../hyperwindows-core/engine";
     import type { Vector2 } from "three";
-    import type { HWSelectionWidget, HyperWindow, Selection, SpatialSelection } from "$lib/hyperwindows-types";
+    import type { HWSelectionWidget, HyperWindow, Selection, SpatialSelection } from "$lib/hyperwindows-core/types";
     import { hoveredBin, spatialSelection } from "$lib/stores";
 
     const dispatch = createEventDispatcher();
@@ -19,6 +21,12 @@
     export let hyperWindow: HyperWindow;
     export let colorForSelection: string | null = null; //~ if this is null, generate new color; otherwise use this one
     export let colors: string[];
+    //~ SVG-arc hover writes go only through engine.setHoveredBin/clearHoveredBin, never
+    //~ directly to the $hoveredBin store - the store is a one-way mirror of engine's
+    //~ hover state (refreshed once per frame in LayoutOptimizer.svelte), so there's a
+    //~ single writer and no race between this widget-driven hover-set and a 3D-driven
+    //~ hover-clear.
+    export let engine: HyperWindowsEngine;
 
     $: bins = [...Array(N).fill(1)];
     $: radius = Math.min(width, height) / 2;
@@ -91,7 +99,7 @@
         }
         if (event.target instanceof Element) {
             const hovered = parseInt(event.target.id.split("-")[1]); //~ this is bit of a weird solution...maybe fix later
-            $hoveredBin = { binId: hovered, hwId: hyperWindow.id};
+            engine.setHoveredBin(hyperWindow.id, hovered);
             //~ multiple selections version
             if (selectionInProgress) {
                 const binId = hovered; 
@@ -108,7 +116,7 @@
     };
 
     const mouseOut = (_: MouseEvent) => {
-        $hoveredBin = undefined;
+        engine.clearHoveredBin();
     };
 
     const mouseDown = (event: MouseEvent) => {
@@ -180,7 +188,7 @@
             return;
         }
         const hovered = parseInt(elUnderTouch.id.split("-")[1]); //~ this is bit of a weird solution...maybe fix later
-        $hoveredBin = { binId: hovered, hwId: hyperWindow.id};
+        engine.setHoveredBin(hyperWindow.id, hovered);
         //~ multiple selections version
         if (selectionInProgress) {
             console.log("hoveredBin:" + hovered);

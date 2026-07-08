@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { BoundingSphere } from "$lib/hyperwindows-types";
+    import type { BoundingSphere } from "$lib/hyperwindows-core/types";
     import type { Vector2 } from "three";
 
     export let canvasWidth: number;

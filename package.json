@@ -2,6 +2,7 @@
   "name": "chromatin-n-out",
   "version": "0.0.1",
   "private": true,
+  "packageManager": "pnpm@11.10.0",
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
@@ -15,8 +16,6 @@
     "@sveltejs/adapter-auto": "^2.0.0",
     "@sveltejs/adapter-static": "^2.0.3",
     "@sveltejs/kit": "^1.27.4",
-    "@threlte/core": "^7.0.10",
-    "@threlte/extras": "^8.0.8",
     "@types/d3": "^7.4.3",
     "@types/d3-shape": "^3.1.5",
     "@types/matter-js": "^0.19.4",
@@ -38,6 +37,7 @@
     "@types/chroma-js": "^2.4.4",
     "chroma-js": "^2.4.2",
     "d3": "^7.8.5",
+    "d3-shape": "^3.2.0",
     "gl-matrix": "^3.4.3",
     "matter-js": "^0.19.0"
   }

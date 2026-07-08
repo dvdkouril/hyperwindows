@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { WidgetStyle } from "../../hyperwindows-types";
+    import { WidgetStyle } from "../../hyperwindows-core/types";
     import { hoveredHyperWindowId, spatialSelection } from "$lib/stores";
 
     //~ General settings

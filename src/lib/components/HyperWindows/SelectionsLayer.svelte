@@ -2,12 +2,13 @@
     import { Vector2 } from "three";
     import { generateGrayScaleColorMaps } from "../../util";
     import SelectionWidget from "./SelectionWidget.svelte";
-    import { WidgetStyle } from "$lib/hyperwindows-types";
+    import { WidgetStyle } from "$lib/hyperwindows-core/types";
     import type {
-        HyperWindowsLayout, 
+        HyperWindowsLayout,
         HWSelectionWidget,
         HyperWindow,
-    } from "$lib/hyperwindows-types";
+    } from "$lib/hyperwindows-core/types";
+    import type { HyperWindowsEngine } from "$lib/hyperwindows-core/engine";
     import { hoveredHyperWindowId } from "$lib/stores";
 
     export let width: number;
@@ -18,6 +19,7 @@
     export let hyperWindows: HyperWindow[]; //~ TODO: this is really only sent to the Widget (for the new selection callback)...there's probably a better way
     export let layout: HyperWindowsLayout;
     export let rootModelSizes: number[];
+    export let engine: HyperWindowsEngine;
 
     export let widgetDesign: WidgetStyle = WidgetStyle.SmallTopLeft;
     export let showingAllWidgets: boolean;
@@ -117,6 +119,7 @@
                         spatialSelections={hyperWindows[widget.id].threeDView.spatialSelections}
                         {widget}
                         hyperWindow={hyperWindows[i]}
+                        {engine}
                     />
                 {/if}
             {/each}

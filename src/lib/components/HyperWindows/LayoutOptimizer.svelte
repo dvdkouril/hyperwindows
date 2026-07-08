@@ -1,33 +1,31 @@
 <script lang="ts">
-    import { onMount } from "svelte";
-    //~ three, threlte, matter
-    import { Vector2, type PerspectiveCamera } from "three";
-    import { Canvas } from "@threlte/core";
+    import { createEventDispatcher, onMount } from "svelte";
+    import { Vector2 } from "three";
     import Matter from "matter-js";
     //~ my own types and components
-    import Scene from "./Scene.svelte";
+    import { VanillaThreeAdapter } from "../../renderer-adapters/vanilla-three/VanillaThreeAdapter";
+    import { HyperWindowsEngine } from "../../hyperwindows-core/engine";
+    import type { BinPickEvent } from "../../hyperwindows-core/renderer-adapter";
     import SelectionsLayer from "./SelectionsLayer.svelte";
-    import type { HWSelectionWidget, HyperWindow, HyperWindowsLayout, WidgetStyle } from "$lib/hyperwindows-types";
-    import { canvasSize } from "$lib/stores";
-    import { uvToScreen, randomPositionAroundHyperWindow } from "$lib/util";
+    import type { HWSelectionWidget, HyperWindow, HyperWindowsLayout, WidgetStyle } from "$lib/hyperwindows-core/types";
+    import { canvasSize, hoveredBin, hoveredHyperWindowId, spatialSelection } from "$lib/stores";
 
-    //~ Matter.js physics
-    let matterEngine = Matter.Engine.create();
+    const dispatch = createEventDispatcher();
+
+    //~ The single framework-agnostic object this component talks to for everything
+    //~ layout/interaction-related (see hyperwindows-core/engine.ts). Safe to construct
+    //~ eagerly: it touches no DOM.
+    const engine = new HyperWindowsEngine();
+
+    //~ Renderer adapter - the one and only RendererAdapter implementation for now.
+    //~ Constructed lazily in onMount, not here: it builds a THREE.WebGLRenderer, which
+    //~ touches `document` - SvelteKit renders this component's script on the server
+    //~ (SSR/prerender) too, where no DOM exists. Core and the adapter never reference
+    //~ each other directly - this component composes them (see
+    //~ docs/adr/0001-decouple-hyperwindows-from-renderer.md).
+    let adapter: VanillaThreeAdapter;
+    let canvasContainer: HTMLDivElement;
     let matterRender: Matter.Render | undefined = undefined;
-
-    type WallBodies = {
-        top: Matter.Body | undefined,
-        bottom: Matter.Body | undefined,
-        left: Matter.Body | undefined,
-        right: Matter.Body | undefined
-    };
-
-    let wallBodies: WallBodies = {
-        top: undefined,
-        bottom: undefined,
-        left: undefined,
-        right: undefined,
-    }; 
 
     //~ Main data structures: HyperWindows, widgets, and their positioning on the canvas
     export let hyperWindows: HyperWindow[];
@@ -39,123 +37,65 @@
         radii: [],
     };
 
-    let bodyToHWLookup = new Map<number, HyperWindow>();
+    //~ Reactivity: register any newly added HyperWindow's geometry with the adapter
+    let addedStructureIds = new Set<number>();
+    $: syncStructures(hyperWindows);
 
-    type HyperWindowPhysicsData = {
-        body: Matter.Body,
-        constraints: Matter.Constraint[];
+    const syncStructures = (hws: HyperWindow[]) => {
+        if (!adapter) return; //~ not mounted yet (also runs during SSR, where there's no adapter at all)
+
+        for (const hw of hws) {
+            if (!addedStructureIds.has(hw.id)) {
+                adapter.addStructure(hw.id, hw.model);
+                addedStructureIds.add(hw.id);
+            }
+        }
     };
 
-    let hwPhysicsData: HyperWindowPhysicsData[] = [];
-
-    //~ Reactivity: for when we add/remove hyperwindows
-    $: hyperWindowsChanged(hyperWindows);
-
-    export let widgetDesign: WidgetStyle; //~ TODO: I'm pretty sure this shouldn't be here
+    export let widgetDesign: WidgetStyle;
     export let showingAllWidgets: boolean;
 
-    //~ copied from elsewhere
-    let scene: Scene;
     let canvasWidth = 800;
     let canvasHeight = 600;
-    // $: sizeChanged(canvasWidth, canvasHeight);
     $: sizeChanged($canvasSize);
-    
-    //let boundingSpheres: BoundingSphere[] = []; //~ bound to Scene, returns bounding spheres
-    //let debugTexts: { text: string; x: number; y: number }[] = [];
-    let camera: PerspectiveCamera;
 
-    //~ TODO: candidate for a store?
+    //~ Interaction (DOM-gesture state only - hover/spatial-selection state lives in the
+    //~ engine)
+    let lastMousePos = { x: 0, y: 0 };
+    let dragging = false;
+
     export let showMatterDebug: boolean = false;
     export let matterjsDebugCanvas: HTMLCanvasElement | undefined = undefined;
-    $: initMatterDebugView(matterjsDebugCanvas, matterEngine);
+    $: initMatterDebugView(matterjsDebugCanvas);
 
     /*
      * Solving the initialization problem: I can't set up anything until I have some stuff
      */
     let layoutInitialized = false;
-    // let bodiesInitialized = false;
-    $: initializePhysicsSim(hyperWindows, canvasWidth, canvasHeight, scene);
+    $: initializePhysicsSim(hyperWindows, canvasWidth, canvasHeight);
 
-    const initializePhysicsSim = (hws: HyperWindow[], width: number, height: number, scene: Scene) => {
-        console.log(`initializePhysicsSim (${hws.length}, ${layoutInitialized}, ${width} x ${height}, ${scene})`);
-        if (layoutInitialized) { //~ if already initialized, do nothing else
-            return;
-        }
+    const initializePhysicsSim = (hws: HyperWindow[], width: number, height: number) => {
+        if (layoutInitialized) return;
+        if ((hws == undefined) || (hws.length == 0)) return;
+        if ((width == 0) || (height == 0)) return;
 
-        if ((hws == undefined) || (hws.length == 0)) {
-            //~ if no hyperwindows ready, do nothing, try again later
-            return;
-        }
-
-        if ((width == 0) || (height == 0)) {
-            //~ if the canvas has zero size, do nothing, try again later
-            return;
-        }
-
-        if (!scene) {
-            //~ if Scene hasn't been bound yet, do nothing, try again later
-            return;
-        }
-
-        initializeLayout();
-        initializePhysicsBodies();
+        hwLayout = engine.initializeLayout(hyperWindows, canvasWidth, canvasHeight);
         layoutInitialized = true;
     };
 
-    /*
-      On changed hyperwindows: the only times that happens is when:
-      - init (first hyperwindows are empty => can't create bodies onMount)
-      - added a new HW (although do I want to remove all previous HW bodies?)
-    */
-    const hyperWindowsChanged = (hws: HyperWindow[]) => {
-        console.log("LayoutOptimizer::hyperWindowsChanged (hws:" + hws.length + ")");
-        console.log("layout.num = " + hwLayout.num);
-
-        // if (!layoutInitialized) {
-        //     console.log("initializing layout: another try");
-        //     initializeLayout();
-        // }
-
-        //~ TODO: this is probably wrong! just testing;
-        // Matter.Composite.remove(matterEngine.world, matter_bodies);
-        // initializePhysicsBodies();
-    };
-
-    //~ use case in mind: actually idk, lol
-    //~ cause mainly the positions should change because of the physics
-    //~ and that gets updated here in this component
-    // const updateBodiesPositions = (layout: HyperWindowsLayout) => {
-    //     console.log(layout.num);
-    // };
-
-    // const sizeChanged = (width: number, height: number) => {
     const sizeChanged = (size: { width: number, height: number }) => {
-        // previousCanvasWidth = canvasWidth;
-        // previousCanvasHeight = canvasHeight;
-        // canvasWidth = size.width;
-        // canvasHeight = size.height;
-
-        //~ let's see what happens if I just don't do this
-        // if ((previousCanvasWidth == 0 || previousCanvasHeight == 0) && canvasWidth != 0 && canvasHeight != 0) {
-        //     if (!bodiesInitialized) {
-        //         initializePhysicsBodies();
-        //         bodiesInitialized = true;
-        //     }
-        // }
-
         canvasWidth = size.width;
         canvasHeight = size.height;
 
-        reconfigureWalls(canvasWidth, canvasHeight);
+        if (adapter && canvasWidth > 0 && canvasHeight > 0) {
+            engine.resize(canvasWidth, canvasHeight);
+            adapter.resize(canvasWidth, canvasHeight);
+            adapter.configureCamera(engine.getCameraParams());
+        }
     };
 
     $: toggleMatterDebugView(showMatterDebug);
     const toggleMatterDebugView = (show: boolean) => {
-        // if (matterRender == undefined) {
-        //     initMatterDebugView();
-        // }
-
         if ((matterjsDebugCanvas == undefined) || (matterRender == undefined)) {
             return;
         }
@@ -174,291 +114,291 @@
         }
     };
 
-    const initMatterDebugView = (
-        debugCanvas: HTMLCanvasElement | undefined,
-        engine: Matter.Engine
-    ) => {
-        // if (matterRender != undefined) return;
-
+    const initMatterDebugView = (debugCanvas: HTMLCanvasElement | undefined) => {
         if (debugCanvas == undefined) {
-            console.log("matterjsDebugCanvas is undefined!~");
             return;
         }
- 
-        // create a renderer
+
         matterRender = Matter.Render.create({
             canvas: debugCanvas,
-            engine: engine,
+            engine: engine.getEngineForDebug(),
             options: { width: canvasWidth, height: canvasHeight },
         });
     };
-    
-    const initializePhysicsBodies = () => {
-        if (hwLayout == undefined) {
-            console.log("ERR: hwLayout is undefined");
-            return;
-        }
-        //~ creating the bodies here
-        hwPhysicsData = [];
-        const bodies: Matter.Body[] = [];
-        bodyToHWLookup.clear();
-        for (let i = 0; i < hwLayout.num; i++) {
-            //~ <0, 1> -> <0, width/height>
-            const position = hwLayout.centers[i];
-            const radius = hwLayout.radii[i];
-            const c = position;
-            const newBody = Matter.Bodies.circle(c.x, c.y, radius, {
-                restitution: 0,
-                friction: 1,
-                frictionAir: 1,
-            });
-            bodies.push(newBody);
-            hwPhysicsData.push({
-                body: newBody,
-                constraints: [],
-            });
-            //~ I'm not 100% sure about the hyperWindows[i] access
-            bodyToHWLookup.set(newBody.id, hyperWindows[i]);
-        }
-
-        //~ add bodies to the Matterjs engine's world
-        Matter.Composite.add(matterEngine.world, bodies);
-        console.log("initialized physics bodies.");
-    };
-    
-    const reconfigureWalls = (newCanvasWidth: number, newCanvasHeight: number) => {
-        console.log("Reconfiguring walls to " + newCanvasWidth + " x " + newCanvasHeight);
-
-        const w = newCanvasWidth;
-        const h = newCanvasHeight;
-        const thickness = 50;
-        var ground = Matter.Bodies.rectangle(w / 2, h, w, thickness, {
-            isStatic: true,
-        });
-        var leftWall = Matter.Bodies.rectangle(0, h / 2, thickness, h, {
-            isStatic: true,
-        });
-        var rightWall = Matter.Bodies.rectangle(w, h / 2, thickness, h, {
-            isStatic: true,
-        });
-        var topWall = Matter.Bodies.rectangle(w / 2, 0, w, thickness, {
-            isStatic: true,
-        });
-
-        //~ remove old
-        if (wallBodies.top != undefined && wallBodies.bottom != undefined && wallBodies.left != undefined && wallBodies.right != undefined) {
-            Matter.Composite.remove(matterEngine.world, [wallBodies.top, wallBodies.bottom, wallBodies.left, wallBodies.right]);
-        }
-
-        wallBodies.bottom = ground;
-        wallBodies.top = topWall;
-        wallBodies.left = leftWall;
-        wallBodies.right = rightWall;
-
-        // add all of the bodies to the world
-        Matter.Composite.add(matterEngine.world, [ground, leftWall, rightWall, topWall]);
-    };
-
-    const layoutLookup = (hwId: number): { center: Vector2, radius: number } | undefined => {
-        if (hwId >= hwLayout.num) {
-            return undefined;
-        }
-
-        return {
-            center: hwLayout.centers[hwId],
-            radius: hwLayout.radii[hwId],
-        };
-        
-    };
-    const checkBoundsAndCorrect = (pos: Vector2, rad: number, w: number, h: number) : Vector2 => {
-        let targetOnBorder = pos.clone();
-        targetOnBorder.clamp(new Vector2(0 + rad, 0 + rad), new Vector2(w - rad, h - rad));
-        return targetOnBorder;
-    };
 
     export const addNewHyperWindowToLayout = (newHW: HyperWindow, sourceHW: HyperWindow) => {
-        const hwLayoutInfo = layoutLookup(sourceHW.id);
-
-        if (hwLayoutInfo  == undefined) {
-            console.log("ERR: cannot lookup hyperwindow in layout!");
-            return;
-        }
-
-        let [_, radius] = scene.computeBoundingSphere(newHW);
-        let pos = randomPositionAroundHyperWindow(hwLayoutInfo.center, hwLayoutInfo.radius, radius);
-        const rad = radius;
-        pos = checkBoundsAndCorrect(pos, rad, canvasWidth, canvasHeight);
-        //~ add to layout
-        hwLayout.num += 1;
-        hwLayout.centers.push(pos); 
-        hwLayout.radii.push(rad); 
-
-        //~ add new body
-        const newBody = Matter.Bodies.circle(pos.x, pos.y, rad, {
-            restitution: 0,
-            friction: 1,
-            frictionAir: 1,
-        });
-        
-
-        const sourceHWBody = hwPhysicsData[sourceHW.id].body;
-        const constraint = Matter.Constraint.create({
-            bodyA: sourceHWBody,
-            bodyB: newBody,
-            stiffness: 0.001,
-            damping: 0.1,
-        });
-
-        //~ Update internal data structures about physics objects
-        //~ new body and constraint
-        hwPhysicsData.push({
-            body: newBody,
-            constraints: [constraint],
-        });
-        //~ add constraint to source body
-        hwPhysicsData[sourceHW.id].constraints.push(constraint);
-
-        bodyToHWLookup.set(newBody.id, newHW);
-
-        Matter.Composite.add(matterEngine.world, [newBody, constraint]);
-        hwLayout = hwLayout;
-    }
-
-    export const addBodyForNewHyperWindow = () => {
-        //~ basically do what happens in the function below
-        hwLayout.num += 1;
-    };
-    
-    /*
-     * Provided to the Scene to access the engine during interactions
-     */
-    const getHyperWindowAtPosition = (x: number, y: number): HyperWindow | undefined => {
-        //~ use the x,y to query the physics engine; get the body under cursor
-        let hitBodies = Matter.Query.point(matterEngine.world.bodies, { x: x, y: y });
-        if (hitBodies.length > 0) {
-            let b = hitBodies[0]; //~ assume for now that we don't have overlapping bodies
-            const bodyId = b.id;
-
-            if (!bodyToHWLookup.has(bodyId)) {
-                return undefined;
-            }
-            let hprWindow = bodyToHWLookup.get(bodyId);
-            return hprWindow;
-        }
-        return undefined;
-    };
-
-    const needToScaleBodyForHyperWindow = (hw: HyperWindow, scaleFactor: number) => {
-        const b = hwPhysicsData[hw.id].body;
-        Matter.Body.scale(b, scaleFactor, scaleFactor);
-        //~ hm, if I want to adjust the radius in layout, it becames really significantly choppy...
-        // const prevRadius = hwLayout.radii[hw.id];
-        // hwLayout.radii[hw.id] = prevRadius * scaleFactor;
-
-        //~ adjusting the constraints 
-        const constrs = hwPhysicsData[hw.id].constraints;
-        const prevRadius = hwLayout.radii[hw.id];
-        for (let c of constrs) {
-            const currentLength = c.length;
-            const delta = prevRadius * scaleFactor - prevRadius;
-            c.length = currentLength + delta;
-        }
+        hwLayout = engine.addHyperWindow(newHW, sourceHW, canvasWidth, canvasHeight);
     };
 
     const update = () => {
-        //~ poll the Matter physics and update positions of HyperWindows
-        let newLayout: HyperWindowsLayout = {
-            num: 0,
-            centers: [],
-            radii: [],
-        };
-        for (let data of hwPhysicsData) {
-            const b = data.body;
-            newLayout.centers.push(new Vector2(b.position.x, b.position.y));
-            newLayout.radii.push(b.circleRadius || 0);
-            newLayout.num += 1;
-        }
-        hwLayout = newLayout;
+        hwLayout = engine.getLayout();
 
-        requestAnimationFrame(update); 
+        layoutChanged(hwLayout);
+        pushColorsForAll();
+        mirrorHoverState();
+        adapter.render();
+
+        requestAnimationFrame(update);
     };
 
-    const initializeLayout = () => {
-        let newLayout: HyperWindowsLayout = {
-            num: 0,
-            centers: [],
-            radii: [],
-        };
+    //~ $hoveredBin is a one-way mirror of engine's hover state, refreshed here each
+    //~ frame - both write paths (the adapter's pick callback below, and
+    //~ SelectionWidget.svelte's SVG-arc hover) call only engine.setHoveredBin/
+    //~ clearHoveredBin, never the store directly, so there's a single writer to the
+    //~ store and no race between a 3D-driven hover-clear and a widget-driven hover-set.
+    const mirrorHoverState = () => {
+        const hover = engine.getHoverState();
+        $hoveredBin = hover ? { hwId: hover.structureId, binId: hover.binId } : undefined;
+    };
 
-        for (let i = 0; i < hyperWindows.length; i++) {
-            let [_, radius] = scene.computeBoundingSphere(hyperWindows[i]);
-            const initialRadius = radius;
-            const startScreenPosition = new Vector2(0.5, 0.5);
-            newLayout = {
-                num: newLayout.num + 1,
-                centers: [...newLayout.centers, uvToScreen(startScreenPosition, canvasWidth, canvasHeight)],
-                radii: [...newLayout.radii, initialRadius],
-            };
+    const layoutChanged = (layout: HyperWindowsLayout) => {
+        if (layout == undefined) return;
+        if (layout.num != hyperWindows.length) return; //~ a new HW was added, layout not yet caught up
+
+        for (const [i, hw] of hyperWindows.entries()) {
+            const hwPosition = new Vector2(layout.centers[i].x, layout.centers[i].y);
+            hw.threeDView.position = engine.resolveWorldPosition(hwPosition, canvasWidth, canvasHeight);
+            adapter.setStructureTransform(hw.id, hw.threeDView);
         }
+    };
 
-        hwLayout = newLayout;
+    /**
+     * Base (non-hover) color for a bin: linear selection, else spatial selection, else
+     * white. Hover highlighting is applied separately by the adapter via
+     * setHoveredInstance, not baked into this array.
+     */
+    const binBaseColor = (hw: HyperWindow, binId: number): string => {
+        for (const sel of hw.widget.selections) {
+            if (binId <= sel.end && binId >= sel.start) return sel.color;
+        }
+        for (const sel of hw.threeDView.spatialSelections) {
+            if (sel && sel.bins.includes(binId)) return "yellow";
+        }
+        return "#ffffff";
+    };
+
+    //~ Phase 1 simplification, still applicable here: recompute+push colors for every
+    //~ HyperWindow every frame, rather than tracing every mutation site (selections are
+    //~ mutated in several places without reliable Svelte reactivity).
+    const pushColorsForAll = () => {
+        for (const hw of hyperWindows) {
+            const sphereColors = hw.model.spheres.map((_, i) => binBaseColor(hw, i));
+            adapter.setInstanceColors(hw.id, "spheres", sphereColors);
+            adapter.setInstanceColors(hw.id, "tubes", sphereColors.slice(0, hw.model.tubes.length));
+        }
     };
 
     export const reset = () => {
-        hwLayout = {
-            num: 0,
-            centers: [],
-            radii: [],
-        };
+        engine.reset();
+        hwLayout = { num: 0, centers: [], radii: [] };
         layoutInitialized = false;
 
-        const allHwBodies = hwPhysicsData.map(data => data.body);
-        const allHwConstraints = hwPhysicsData.flatMap(data => data.constraints);
-        Matter.Composite.remove(matterEngine.world, allHwBodies);
-        Matter.Composite.remove(matterEngine.world, allHwConstraints);
-        hwPhysicsData = [];
-        bodyToHWLookup = new Map<number, HyperWindow>();
+        for (const id of addedStructureIds) {
+            adapter.removeStructure(id);
+        }
+        addedStructureIds = new Set<number>();
+    };
+
+    //~ ---- picking wiring: the adapter reports facts, this component decides policy ----
+    //~ (registered onto the adapter inside onMount, once it's actually been constructed)
+
+    const handleBinHover = (event: BinPickEvent | undefined) => {
+        const previous = engine.getHoverState();
+        if (previous) {
+            adapter.setHoveredInstance(previous.structureId, "spheres", undefined);
+            adapter.setHoveredInstance(previous.structureId, "tubes", undefined);
+        }
+
+        if (event) {
+            adapter.setHoveredInstance(event.structureId, "spheres", event.binIndex);
+            adapter.setHoveredInstance(event.structureId, "tubes", event.binIndex);
+            engine.setHoveredBin(event.structureId, event.binIndex);
+        } else {
+            engine.clearHoveredBin();
+        }
+    };
+
+    const handleBinPointerDown = (event: BinPickEvent) => {
+        if (!event.modifiers.shiftKey) return;
+
+        const hprWindow = hyperWindows[event.structureId];
+        if (!hprWindow) return;
+
+        engine.startSpatialSelection(hprWindow, event.binIndex, event.screenPosition);
+        $spatialSelection = engine.getSpatialSelectionState();
+    };
+
+    //~ ---- raw DOM pointer/wheel handling -----------------------------------------
+
+    const onMouseDown = (e: MouseEvent) => {
+        if (!(e.target instanceof Element)) return;
+
+        dragging = true;
+
+        const rect = e.target.getBoundingClientRect();
+        lastMousePos = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+
+        adapter.notifyPointerDown({ shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey });
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+        switch (e.touches.length) {
+            case 1:
+                if (e.target == undefined || !(e.target instanceof Element)) break;
+                dragging = true;
+                {
+                    const rect = e.target.getBoundingClientRect();
+                    lastMousePos = { x: e.touches[0].clientX - rect.left, y: e.touches[0].clientY - rect.top };
+                }
+                break;
+            default:
+                break;
+        }
+    };
+
+    const onMouseUp = (_: MouseEvent) => {
+        dragging = false;
+
+        const spatialSelectionState = engine.getSpatialSelectionState();
+        if (!spatialSelectionState) return;
+
+        dispatch("spatialSelectionFinished", {
+            selection: spatialSelectionState.selection,
+            sourceHWId: spatialSelectionState.hwId,
+        });
+
+        //~ started on a certain object, but ends here since the cursor is now away from it
+        engine.endSpatialSelection();
+        $spatialSelection = undefined;
+    };
+
+    const onTouchEnd = (_: TouchEvent) => {
+        dragging = false;
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+        if (e.target == null || !(e.target instanceof Element)) return;
+
+        const rect = e.target.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+
+        const deltaX = x - lastMousePos.x;
+        const deltaY = y - lastMousePos.y;
+        lastMousePos = { x, y };
+
+        adapter.updatePointerPosition(x, y);
+
+        const hprWindow = engine.getHyperWindowAt(x, y, hyperWindows);
+        $hoveredHyperWindowId = hprWindow ? hprWindow.id : undefined;
+
+        if (engine.getSpatialSelectionState()) {
+            if (hprWindow) processSpatialSelection(x, y, hprWindow);
+            return; //~ skip the orbiting
+        }
+
+        if (dragging) {
+            if (hprWindow) processOrbiting(deltaX, deltaY, hprWindow);
+        }
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const firstTouch = event.touches[0];
+        const elUnderTouch = document.elementFromPoint(firstTouch.clientX, firstTouch.clientY);
+
+        if (elUnderTouch == null || event.target == null || !(event.target instanceof Element)) return;
+
+        const rect = event.target.getBoundingClientRect();
+        const x = firstTouch.clientX - rect.left;
+        const y = firstTouch.clientY - rect.top;
+
+        const deltaX = x - lastMousePos.x;
+        const deltaY = y - lastMousePos.y;
+        lastMousePos = { x, y };
+
+        adapter.updatePointerPosition(x, y);
+
+        if (dragging) {
+            const hprWindow = engine.getHyperWindowAt(x, y, hyperWindows);
+            if (hprWindow) processOrbiting(deltaX, deltaY, hprWindow);
+        }
+    };
+
+    const processOrbiting = (deltaX: number, deltaY: number, hprWindow: HyperWindow) => {
+        engine.orbit(hprWindow, deltaX, deltaY, canvasWidth, canvasHeight, hwLayout.radii[hprWindow.id]);
+    };
+
+    const processSpatialSelection = (x: number, y: number, hprWindow: HyperWindow) => {
+        engine.growSpatialSelection(hprWindow, x, y);
+        $spatialSelection = engine.getSpatialSelectionState();
+    };
+
+    const onWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (!(e.target instanceof Element)) return;
+
+        const rect = e.target.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+
+        processZooming(x, y, e.deltaY);
+    };
+
+    const processZooming = (x: number, y: number, delta: number) => {
+        const hprWindow = engine.getHyperWindowAt(x, y, hyperWindows);
+        if (hprWindow == undefined) return;
+
+        engine.zoom(hprWindow, delta, canvasWidth, canvasHeight, hwLayout.radii[hprWindow.id]);
     };
 
     onMount(() => {
-        console.log("LayoutOptimizer::onMount");
-        matterEngine.gravity.y = 0;
-        matterEngine.positionIterations = 10;
-        var runner = Matter.Runner.create();
-        Matter.Runner.run(runner, matterEngine);
+        adapter = new VanillaThreeAdapter();
+        adapter.setBinHoverListener(handleBinHover);
+        adapter.setBinPointerDownListener(handleBinPointerDown);
 
-        // initMatterDebugView(); //~ can't init here cause we still don't have the debug canvas
+        //~ catch up on anything the pre-mount reactive statements skipped while `adapter`
+        //~ was still undefined
+        syncStructures(hyperWindows);
+        sizeChanged($canvasSize);
 
-        // initializeLayout(); //~ can't init because I don't have any hws
+        canvasContainer.appendChild(adapter.getCanvasElement());
 
-        //~ can't init because width/height are still zero 
-        // if ((canvasWidth != 0) && (canvasHeight != 0) && (hwLayout != undefined)) {
-        //     initializePhysicsBodies();
-        //     bodiesInitialized = true;
-        // }
+        const canvas = adapter.getCanvasElement();
+        canvas.addEventListener("mousemove", onMouseMove);
+        canvas.addEventListener("mousedown", onMouseDown);
+        canvas.addEventListener("mouseup", onMouseUp);
+        canvas.addEventListener("wheel", onWheel);
+        canvas.addEventListener("touchstart", onTouchStart);
+        canvas.addEventListener("touchend", onTouchEnd);
+        canvas.addEventListener("touchmove", onTouchMove);
+
+        //~ replaces Threlte's automatic canvas-resize detection
+        const resizeObserver = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+                const { width, height } = entry.contentRect;
+                $canvasSize = { width, height };
+            }
+        });
+        resizeObserver.observe(canvasContainer);
+
+        engine.start();
 
         requestAnimationFrame(update);
 
+        return () => resizeObserver.disconnect();
     });
 </script>
 
 <!--
 @component
 The purpose of LayoutOptimizer is to manage all the Matter.js logic behind placing HyperWindows around the canvas.
-
 -->
-<!-- Canvas containing 3D models -->
-<Canvas>
-    <Scene
-        {hyperWindows}
-        {hwLayout}
-        bind:this={scene}
-        bind:camera
-        on:spatialSelectionFinished
-        {getHyperWindowAtPosition}
-        {needToScaleBodyForHyperWindow}
-    />
-</Canvas>
+<!-- Canvas containing 3D models, rendered by the VanillaThreeAdapter -->
+<div id="canvas-wrapper" bind:this={canvasContainer}></div>
 
 <!-- SVG-based layer with selection widgets for each 3D (sub)model -->
 <SelectionsLayer
@@ -471,4 +411,14 @@ The purpose of LayoutOptimizer is to manage all the Matter.js logic behind placi
     {widgetDesign}
     {rootModelSizes}
     {showingAllWidgets}
+    {engine}
 />
+
+<style>
+    #canvas-wrapper {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+    }
+</style>
