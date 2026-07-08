@@ -17,7 +17,7 @@
         default3DView,
         defaultSelectionWidget,
         type SpatialSelection,
-    } from "$lib/hyperwindows-types";
+    } from "$lib/hyperwindows-core/types";
     import { cell7 } from "$lib/test_cell7";
     import DebugBar from "./HyperWindows/DebugBar.svelte";
     import LayoutOptimizer from "./HyperWindows/LayoutOptimizer.svelte";

@@ -1,5 +1,5 @@
 import { writable, type Writable } from "svelte/store";
-import type { SpatialSelection } from "./hyperwindows-types";
+import type { SpatialSelection } from "./hyperwindows-core/types";
 
 export const alert = writable("Welcome to the to-do list app!");
 

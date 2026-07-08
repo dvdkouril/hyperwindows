@@ -1,14 +1,19 @@
-import type { Euler, Vector3, Vector2 } from "three";
+import { Vector3 } from "three";
+import type { Euler, Vector2 } from "three";
 
 export type HWGeometry = {
     spheres: Vector3[];
     tubes: { position: Vector3; rotation: Euler; scale: number }[];
     sphereRadius: number;
     tubeBaseSize: number;
-    modelWorldPosition: Vector3;
 };
 
+//~ The canonical transform of a HyperWindow: its one and only "where is it" (position)
+//~ plus its local orbit/zoom state. This is the single source of truth written by the
+//~ layout engine (via unprojection) and by orbit/zoom interaction - never derived from
+//~ a bounding-circle center. See docs/adr/0001-decouple-hyperwindows-from-renderer.md.
 export type HW3DView = {
+    position: Vector3;
     rotationX: number;
     rotationY: number;
     zoom: number;
@@ -21,6 +26,7 @@ export type HW3DView = {
 
 export const default3DView = (): HW3DView => {
     return {
+        position: new Vector3(0, 0, 0),
         rotationX: 0,
         rotationY: 0,
         zoom: 1,
